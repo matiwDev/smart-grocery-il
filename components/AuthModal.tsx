@@ -32,6 +32,14 @@ type AuthErrorContext = 'sign_in' | 'sign_up' | 'otp';
 // (see Bug fix session, Fix 1 — combining those keeps account enumeration
 // no easier than before).
 function getFriendlyAuthErrorMessage(err: unknown, lang: 'he' | 'en', context: AuthErrorContext): string {
+  // The server couldn't send the verification email (e.g. the mail provider refused it).
+  // Supabase reports this as a 5xx, which otherwise reads as "check your connection".
+  const raw = rawErrorMessage(err) || '';
+  if (getErrorCode(err) === 'unexpected_failure' && /email/i.test(raw) || /sending (confirmation|magic link|recovery)? ?email|error sending/i.test(raw)) {
+    return lang === 'he'
+      ? 'לא הצלחנו לשלוח את אימייל האימות כרגע. זו תקלה אצלנו, לא בחיבור שלכם. נסו שוב מאוחר יותר או פנו למי שהזמין אתכם.'
+      : "We couldn't send the verification email right now. That's a problem on our side, not your connection. Please try later or contact whoever invited you.";
+  }
   if (isAuthRetryableFetchError(err)) {
     return lang === 'he'
       ? 'משהו השתבש. בדקו את החיבור לאינטרנט ונסו שוב.'
