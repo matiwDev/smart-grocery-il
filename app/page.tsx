@@ -715,6 +715,11 @@ export default function SmartGroceryDashboard() {
   const [scanStage, setScanStage] = useState<'idle' | 'scanning' | 'looking-up' | 'found' | 'not-found'>('idle');
   const [scannedProduct, setScannedProduct] = useState<ProductResult | null>(null);
   const [lastScannedBarcode, setLastScannedBarcode] = useState<string | null>(null);
+  // A scanned barcode that is one of the household's own products (migration 031),
+  // and the name typed for a new item when a barcode isn't found anywhere.
+  const [scannedCustom, setScannedCustom] = useState<CustomProduct | null>(null);
+  const [newScanName, setNewScanName] = useState('');
+  const [isCreatingFromScan, setIsCreatingFromScan] = useState(false);
   const [hasCameraSupport, setHasCameraSupport] = useState(true);
   const scanVideoRef = useRef<HTMLVideoElement>(null);
   const scanControlsRef = useRef<IScannerControls | null>(null);
@@ -1354,6 +1359,52 @@ export default function SmartGroceryDashboard() {
     setBasket([]);
   };
 
+  // ── Scan: the household's own products by barcode (migration 031) ──────────
+
+  const findCustomByBarcode = useCallback(async (barcode: string): Promise<CustomProduct | null> => {
+    if (!supabase || !household?.id) return null;
+    const { data } = await supabase.from('custom_products').select('id, name, category, price, image_url')
+      .eq('household_id', household.id).eq('barcode', barcode).maybeSingle();
+    return data ? { ...(data as CustomProduct), price: data.price != null ? Number(data.price) : null } : null;
+  }, [household?.id]);
+
+  // "Not found" → a new household product carrying the scanned barcode, added to
+  // the list; its edit sheet opens so a photo, aisle or price can be added.
+  const handleCreateFromBarcode = async (barcode: string, rawName: string) => {
+    if (!supabase || !household) return;
+    const name = rawName.trim() || (lang === 'he' ? `מוצר חדש ${barcode.slice(-4)}` : `New item ${barcode.slice(-4)}`);
+    setIsCreatingFromScan(true);
+    try {
+      let cp = await findCustomByBarcode(barcode);
+      if (!cp) {
+        const { data: guessed } = await supabase.rpc('categorize_product', { p_name: name });
+        const { data: created, error } = await supabase.from('custom_products')
+          .insert({ household_id: household.id, name, barcode, category: typeof guessed === 'string' ? guessed : 'other' })
+          .select('id, name, category, price, image_url').single();
+        if (error || !created) {
+          // Same name already used by another of our products: link the barcode to it instead.
+          const { data: same } = await supabase.from('custom_products').select('id, name, category, price, image_url')
+            .eq('household_id', household.id).ilike('name', name.replace(/[%_]/g, '')).maybeSingle();
+          if (!same) throw error ?? new Error('create failed');
+          await supabase.from('custom_products').update({ barcode }).eq('id', same.id).is('barcode', null);
+          cp = same as CustomProduct;
+        } else {
+          cp = created as CustomProduct;
+        }
+      }
+      await handleAddCustomProduct({ ...cp, price: cp.price != null ? Number(cp.price) : null });
+      showToast(lang === 'he' ? `"${cp.name}" נוסף לרשימה` : `"${cp.name}" added to the list`);
+      setScanStage('idle');
+      setNewScanName('');
+      setCurrentView('HOME');
+      setEditingItemId(`custom:${cp.id}`);
+    } catch {
+      showToast(lang === 'he' ? 'לא הצלחנו ליצור את הפריט' : 'Could not create the item');
+    } finally {
+      setIsCreatingFromScan(false);
+    }
+  };
+
   // ── Scan: manual barcode search ──────────────────────────────────────────────
 
   const handleScanSearch = async () => {
@@ -1365,6 +1416,15 @@ export default function SmartGroceryDashboard() {
       const res = await fetch(`/api/products/search?q=${encodeURIComponent(q)}&limit=8`);
       const data = await res.json();
       setScanResults(data.products ?? []);
+      // A typed barcode that the catalog doesn't know: our own product, or offer to create one.
+      if ((data.products ?? []).length === 0 && /^[0-9]{6,14}$/.test(q)) {
+        const mine = await findCustomByBarcode(q);
+        setScannedProduct(null);
+        setScannedCustom(mine);
+        setLastScannedBarcode(q);
+        setNewScanName('');
+        setScanStage(mine ? 'found' : 'not-found');
+      }
     } catch {
       setScanResults([]);
     } finally {
@@ -1389,22 +1449,29 @@ export default function SmartGroceryDashboard() {
       const product = (data.products ?? [])[0] as ProductResult | undefined;
       if (product) {
         setScannedProduct(product);
+        setScannedCustom(null);
         setScanStage('found');
       } else {
         setScannedProduct(null);
-        setScanStage('not-found');
+        const mine = await findCustomByBarcode(barcode);
+        setScannedCustom(mine);
+        setNewScanName('');
+        setScanStage(mine ? 'found' : 'not-found');
       }
     } catch {
       setScannedProduct(null);
+      setScannedCustom(null);
       setScanStage('not-found');
     }
-  }, []);
+  }, [findCustomByBarcode]);
 
   // Resets scan state back to the pre-camera 'idle' stage (Start Camera
   // button) rather than immediately restarting the stream — mirrors the
   // "explicit tap only" rule below, so a re-scan never auto-starts either.
   const handleScanAgain = () => {
     setScannedProduct(null);
+    setScannedCustom(null);
+    setNewScanName('');
     setLastScannedBarcode(null);
     setScanStage('idle');
   };
@@ -2220,12 +2287,72 @@ export default function SmartGroceryDashboard() {
               </div>
             )}
 
+            {/* One of the household's own products (created from this barcode before) */}
+            {scanStage === 'found' && !scannedProduct && scannedCustom && (
+              <div className="w-full flex flex-col gap-4 bg-[var(--color-bg-panel)]/60 backdrop-blur-xl rounded-3xl border border-[var(--color-border)] shadow-xl p-6">
+                <div className="flex items-center gap-3">
+                  {scannedCustom.image_url && (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={scannedCustom.image_url} alt="" className="w-14 h-14 rounded-xl object-cover" />
+                  )}
+                  <div>
+                    <h3 className="font-bold text-lg text-[var(--color-text-primary)]" dir="auto">{scannedCustom.name}</h3>
+                    <p className="text-xs text-[var(--color-text-muted)]">{lang === 'he' ? 'מוצר שלכם' : 'Your own product'} · <span className="font-mono">{lastScannedBarcode}</span></p>
+                  </div>
+                </div>
+                <div className="flex gap-3">
+                  <button
+                    onClick={() => { handleAddCustomProduct(scannedCustom); setCurrentView('HOME'); }}
+                    className="flex-1 min-h-[44px] bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] text-[var(--color-accent-text)] rounded-xl text-sm font-semibold transition-colors"
+                  >
+                    {t.scanAddToBasket}
+                  </button>
+                  <button
+                    onClick={handleScanAgain}
+                    className="flex-1 min-h-[44px] bg-[var(--color-bg-subtle)] hover:bg-[var(--color-bg-hover)] text-[var(--color-text-primary)] border border-[var(--color-border)] rounded-xl text-sm font-semibold transition-colors"
+                  >
+                    {t.scanAgain}
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Product not found */}
             {scanStage === 'not-found' && (
               <div className="w-full flex flex-col items-center gap-3 bg-[var(--color-bg-panel)]/60 backdrop-blur-xl rounded-3xl border border-[var(--color-border)] shadow-xl p-6 text-center">
                 <AlertCircle className="w-8 h-8 text-[var(--color-danger)]" />
                 <p className="font-semibold text-[var(--color-text-primary)]">{t.scanNotFound}</p>
                 {lastScannedBarcode && <p className="font-mono text-xs text-[var(--color-text-muted)]">{lastScannedBarcode}</p>}
+                {lastScannedBarcode && (
+                  <form
+                    onSubmit={(e) => { e.preventDefault(); handleCreateFromBarcode(lastScannedBarcode, newScanName); }}
+                    className="w-full flex flex-col gap-2 mt-1 text-start"
+                  >
+                    <label className="text-sm font-semibold text-[var(--color-text-primary)]" htmlFor="new-scan-name">
+                      {lang === 'he' ? 'ליצור פריט חדש עם הברקוד הזה' : 'Create a new item with this barcode'}
+                    </label>
+                    <input
+                      id="new-scan-name"
+                      value={newScanName}
+                      onChange={(e) => setNewScanName(e.target.value)}
+                      placeholder={lang === 'he' ? 'מה המוצר? (למשל: חומוס אחלה)' : 'What is it? (e.g. hummus)'}
+                      className="w-full min-h-[44px] bg-[var(--color-bg-subtle)]/50 border border-[var(--color-border)] rounded-xl px-4 text-[var(--color-text-primary)] focus:outline-none focus:border-[var(--color-accent)]"
+                      dir="auto"
+                      autoFocus
+                    />
+                    <button
+                      type="submit"
+                      disabled={isCreatingFromScan}
+                      className="w-full min-h-[48px] bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] text-[var(--color-accent-text)] rounded-xl text-sm font-bold transition-colors disabled:opacity-60 flex items-center justify-center gap-2"
+                    >
+                      {isCreatingFromScan ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+                      {lang === 'he' ? 'צור והוסף לרשימה' : 'Create and add to list'}
+                    </button>
+                    <p className="text-[11px] text-[var(--color-text-muted)]">
+                      {lang === 'he' ? 'בפעם הבאה שתסרקו אותו, הוא יימצא. אפשר להוסיף תמונה ומחיר במסך הפריט.' : "Next time you scan it, it'll be found. Add a photo and price on the item screen."}
+                    </p>
+                  </form>
+                )}
                 <div className="flex gap-3 w-full mt-1">
                   <button
                     onClick={handleScanAgain}

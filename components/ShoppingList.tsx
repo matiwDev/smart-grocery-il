@@ -1,15 +1,19 @@
 'use client';
 
 /**
- * The shopping list (Plan v2, phase 2): items grouped by aisle, tap the circle
- * to put an item in the cart, tap the item to edit it. Checked items move to an
- * "In the cart" section; "Done shopping" turns them into a saved trip.
+ * The shopping list (Plan v2, phase 2): items grouped by aisle. Two layouts
+ * (switch at the top, remembered per browser in localStorage `sg_list_view`):
+ * - "tiles" (default, Dec 2026): photo, name, amount and line total. Tap the
+ *   photo for the item's details; tap anywhere else to mark it got. Items keep
+ *   their place and change colour (orange = to get, blue = got it).
+ * - "classic": circle to check, tap to edit, checked items move to "In the cart".
+ * "Done shopping" turns the checked items into a saved trip.
  * Every price shown is an estimate at the user's chain (see lib/list.ts), with a
  * small hint when another chain sells the item for less.
  */
-import React, { useState } from 'react';
-import { Check, ChevronDown, ShoppingCart, Pencil, TrendingDown, ChefHat } from 'lucide-react';
-import { CATEGORIES } from '@/lib/categories';
+import React, { useEffect, useState } from 'react';
+import { Check, ChevronDown, ShoppingCart, Pencil, TrendingDown, ChefHat, LayoutGrid, List as ListIcon, Minus, Plus } from 'lucide-react';
+import { CATEGORIES, categoryInfo } from '@/lib/categories';
 import { BasketItem, ChainMeta, OverrideMap, cheaperElsewhere, effective, estimate, formatQty, unitPrice } from '@/lib/list';
 import type { ProductInfoMap } from '@/hooks/useProductInfo';
 import type { Grade } from '@/lib/health';
@@ -23,12 +27,16 @@ const TEXT = {
     done: 'סיימתי קנייה', save: 'שמור רשימה', clear: 'נקה רשימה', empty: 'הרשימה ריקה. חפשו מוצר או הוסיפו פריט משלכם.',
     yourPrice: 'המחיר שלך', noPrice: 'אין מחיר', edited: 'נערך', check: 'סמן כנאסף', uncheck: 'החזר לרשימה',
     notAt: (c: string) => `לא נמכר ב${c}`, cheaperAt: (c: string, p: string) => `${p} ב${c}`, mine: 'שלי', forMeals: 'לפי תכנון הארוחות',
+    got: 'נלקחו', tiles: 'תצוגת אריחים', classic: 'תצוגת רשימה', details: 'פרטי המוצר', tapHint: 'הקישו על פריט כשלקחתם אותו · על התמונה לפרטים',
+    gotIt: 'נלקח', toGet: 'עוד לא נלקח', kg: 'ק״ג',
   },
   en: {
     items: 'items', inCart: 'In the cart', estTotal: 'Estimated total', priced: 'of', pricedSuffix: 'priced',
     done: 'Done shopping', save: 'Save list', clear: 'Clear list', empty: 'Your list is empty. Search for a product or add your own item.',
     yourPrice: 'your price', noPrice: 'no price', edited: 'edited', check: 'Mark as picked', uncheck: 'Back to the list',
     notAt: (c: string) => `not sold at ${c}`, cheaperAt: (c: string, p: string) => `${p} at ${c}`, mine: 'mine', forMeals: 'from the meal plan',
+    got: 'got', tiles: 'Tile view', classic: 'List view', details: 'Product details', tapHint: 'Tap an item when you’ve got it · tap the photo for details',
+    gotIt: 'got it', toGet: 'still to get', kg: 'kg',
   },
 };
 
@@ -133,9 +141,92 @@ function Row({ item, overrides, chains, homeChainId, info, lang, onToggle, onQua
   );
 }
 
+/** Tile layout: photo (→ details), name, amount with the line total under it. Tap the rest to mark it got. */
+function Tile({ item, overrides, homeChainId, info, lang, onToggle, onQuantity, onEdit }: {
+  item: BasketItem; overrides: OverrideMap; homeChainId: string | null; info?: ProductInfoMap[string]; lang: Lang;
+  onToggle: () => void; onQuantity: (d: number) => void; onEdit: () => void;
+}) {
+  const tx = TEXT[lang];
+  const eff = effective(item, overrides);
+  const photo = eff.image || info?.image_url || null;
+  const { price } = unitPrice(item, overrides, homeChainId);
+  const line = price != null ? price * item.quantity : null;
+  const aisle = categoryInfo(eff.category);
+  const got = item.checked;
+  const stop = (e: React.SyntheticEvent) => e.stopPropagation();
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      aria-pressed={got}
+      aria-label={`${eff.name}: ${got ? tx.gotIt : tx.toGet}`}
+      onClick={onToggle}
+      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onToggle(); } }}
+      className="flex items-center gap-3 p-2 pe-2.5 min-h-[80px] rounded-2xl border-2 cursor-pointer select-none transition-colors duration-200 outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]"
+      style={{
+        background: got ? 'var(--tile-got-bg)' : 'var(--tile-todo-bg)',
+        borderColor: got ? 'var(--tile-got-border)' : 'var(--tile-todo-border)',
+      }}
+    >
+      {/* Photo → the item's details */}
+      <button
+        type="button"
+        onClick={(e) => { stop(e); onEdit(); }}
+        onKeyDown={stop}
+        aria-label={`${tx.details}: ${eff.name}`}
+        className="relative w-16 h-16 shrink-0 rounded-xl overflow-hidden ring-1 ring-black/5 bg-[var(--color-bg-panel)]"
+      >
+        {photo ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={photo} alt="" loading="lazy" className="w-full h-full object-cover" />
+        ) : (
+          // Generic picture: the aisle's colour and icon.
+          <span className="w-full h-full flex items-center justify-center text-3xl" style={{ background: `var(--aisle-${aisle.key})` }} aria-hidden>{aisle.icon}</span>
+        )}
+        {got && (
+          <span key="got" className="sg-pop absolute bottom-1 end-1 w-5 h-5 rounded-full flex items-center justify-center text-white shadow" style={{ background: 'var(--tile-got-mark)' }}>
+            <Check className="w-3.5 h-3.5" strokeWidth={3} />
+          </span>
+        )}
+      </button>
+
+      {/* Name */}
+      <span className="flex-1 min-w-0 flex flex-col gap-1">
+        <span className="text-[15px] font-semibold leading-snug line-clamp-3 break-words text-[var(--color-text-primary)]" dir="auto">{eff.name}</span>
+        <span className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: got ? 'var(--tile-got-mark)' : 'var(--tile-todo-mark)' }}>
+          {got ? tx.gotIt : tx.toGet}
+        </span>
+      </span>
+
+      {/* Amount, then the line total under it */}
+      <span className="shrink-0 flex flex-col items-center gap-1" onClick={stop} onKeyDown={stop}>
+        <span className="flex items-center rounded-xl bg-[var(--color-bg-panel)] border border-[var(--color-border)]">
+          <button type="button" onClick={() => onQuantity(-1)} aria-label="−" className="w-9 h-9 flex items-center justify-center text-[var(--color-text-secondary)]"><Minus className="w-4 h-4" /></button>
+          <span className="min-w-[30px] text-center font-mono text-sm font-bold text-[var(--color-text-primary)] leading-none">
+            {formatQty(item.quantity, undefined, lang)}
+            {item.unit === 'kg' && <span className="block text-[9px] font-sans font-normal text-[var(--color-text-muted)] mt-0.5">{tx.kg}</span>}
+          </span>
+          <button type="button" onClick={() => onQuantity(1)} aria-label="+" className="w-9 h-9 flex items-center justify-center text-[var(--color-text-secondary)]"><Plus className="w-4 h-4" /></button>
+        </span>
+        <span className="font-mono text-[15px] font-bold text-[var(--color-text-primary)]">{line != null ? `₪${line.toFixed(2)}` : '—'}</span>
+      </span>
+    </div>
+  );
+}
+
+const VIEW_KEY = 'sg_list_view';
+
 export function ShoppingList({ items, overrides, chains, homeChainId, productInfo, lang, onToggle, onQuantity, onEdit, onDone, onSave, onClear }: ShoppingListProps) {
   const tx = TEXT[lang];
   const [cartOpen, setCartOpen] = useState(true);
+  const [view, setView] = useState<'tiles' | 'classic'>('tiles');
+  useEffect(() => { try { if (localStorage.getItem(VIEW_KEY) === 'classic') setView('classic'); } catch { /* ignore */ } }, []);
+  const switchView = () => {
+    const next = view === 'tiles' ? 'classic' : 'tiles';
+    setView(next);
+    try { localStorage.setItem(VIEW_KEY, next); } catch { /* ignore */ }
+  };
 
   if (items.length === 0) {
     return (
@@ -148,12 +239,26 @@ export function ShoppingList({ items, overrides, chains, homeChainId, productInf
 
   const open = items.filter((i) => !i.checked);
   const inCart = items.filter((i) => i.checked);
+  // Tiles keep every item in its aisle (got ones just change colour); classic moves them to "In the cart".
+  const listed = view === 'tiles' ? items : open;
   const groups = CATEGORIES
-    .map((c) => ({ cat: c, items: open.filter((i) => effective(i, overrides).category === c.key) }))
+    .map((c) => ({ cat: c, items: listed.filter((i) => effective(i, overrides).category === c.key) }))
     .filter((g) => g.items.length > 0);
   const all = estimate(items, overrides, homeChainId);
 
-  const row = (item: BasketItem) => (
+  const row = (item: BasketItem) => view === 'tiles' ? (
+    <Tile
+      key={item.id}
+      item={item}
+      overrides={overrides}
+      homeChainId={homeChainId}
+      info={item.productId ? productInfo?.[item.productId] : undefined}
+      lang={lang}
+      onToggle={() => onToggle(item.id)}
+      onQuantity={(d) => onQuantity(item.id, d)}
+      onEdit={() => onEdit(item.id)}
+    />
+  ) : (
     <Row
       key={item.id}
       item={item}
@@ -170,9 +275,16 @@ export function ShoppingList({ items, overrides, chains, homeChainId, productInf
 
   return (
     <div className="flex flex-col gap-5">
-      <p className="text-xs text-[var(--color-text-muted)]">
-        {items.length} {tx.items} · {inCart.length} {lang === 'he' ? 'בעגלה' : 'in the cart'}
-      </p>
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-xs text-[var(--color-text-muted)]">
+          {items.length} {tx.items} · {inCart.length} {view === 'tiles' ? tx.got : (lang === 'he' ? 'בעגלה' : 'in the cart')}
+        </p>
+        <button type="button" onClick={switchView} aria-label={view === 'tiles' ? tx.classic : tx.tiles} title={view === 'tiles' ? tx.classic : tx.tiles}
+          className="w-10 h-10 -my-2 rounded-xl flex items-center justify-center text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-hover)]">
+          {view === 'tiles' ? <ListIcon className="w-5 h-5" /> : <LayoutGrid className="w-5 h-5" />}
+        </button>
+      </div>
+      {view === 'tiles' && <p className="-mt-3 text-[11px] text-[var(--color-text-muted)]">{tx.tapHint}</p>}
 
       {groups.map(({ cat, items: groupItems }) => (
         <section key={cat.key} className="flex flex-col gap-2">
@@ -183,7 +295,7 @@ export function ShoppingList({ items, overrides, chains, homeChainId, productInf
         </section>
       ))}
 
-      {inCart.length > 0 && (
+      {view === 'classic' && inCart.length > 0 && (
         <section className="flex flex-col gap-2">
           <button
             type="button"

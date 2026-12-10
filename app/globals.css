@@ -81,3 +81,15 @@
 @keyframes sg-pop { 0% { transform: scale(0.6); } 60% { transform: scale(1.18); } 100% { transform: scale(1); } }
 .sg-pop { animation: sg-pop 260ms ease-out; }
 @media (prefers-reduced-motion: reduce) { .sg-pop { animation: none; } }
+
+/* List tiles (Dec 2026): orange = still to get, blue = got it. Items keep their place. */
+@layer base {
+  :root {
+    --tile-todo-bg: #FFF3E8; --tile-todo-border: #F2C9A2; --tile-todo-mark: #C2410C;
+    --tile-got-bg: #E8F1FC;  --tile-got-border: #A9C6EC;  --tile-got-mark: #1D5FB3;
+  }
+  [data-theme="dark"] {
+    --tile-todo-bg: #33251B; --tile-todo-border: #6B4A2E; --tile-todo-mark: #F0895B;
+    --tile-got-bg: #1B2736;  --tile-got-border: #34557D;  --tile-got-mark: #7FB2F0;
+  }
+}

@@ -133,6 +133,11 @@ price should be per kg. Helpers: `qtyStep`, `qtyMin`, `formatQty` in lib/list.ts
   API reads name/aisle/price/photo from it. Searched client-side (RLS) in `doSearch`.
   Row key `custom:<id>`; older free-text rows (`free:<row id>`) still work.
 - `cheaperElsewhere()` in lib/list.ts drives the list hint.
+- Scan → not in the catalog → `findCustomByBarcode()` (custom_products.barcode, migration 031,
+  unique per household) → found = "Your own product" card; else "Create a new item with this
+  barcode" (name optional, default "מוצר חדש ####"): `handleCreateFromBarcode()` creates the
+  household product with the barcode, adds it to the list and opens its item sheet. A typed
+  barcode (6–14 digits) with no catalog result takes the same path.
 
 ### Household sharing (migrations 021–022)
 - Every user is in exactly ONE household (`get_or_create_own_household()` creates one on
@@ -387,7 +392,11 @@ Vercel's 300s limit. Parsers: `scripts/parsers/`.
 - Bottom nav: List, Meals, Recipes, Insights (phase 8). Scan is
   the barcode button inside the search bar (and in the drawer); Saved lists is in the drawer.
 - Home: product search ("from ₪X · cheapest chain", plus "Add “…” as your own item") →
-  shopping list grouped by aisle (components/ShoppingList.tsx). Tap the circle = in the
+  shopping list grouped by aisle (components/ShoppingList.tsx). Two layouts (toggle at the top, localStorage
+  `sg_list_view`): "tiles" (default, Dec 2026) = photo (or the aisle's icon on its tint) →
+  tap opens the item sheet; name; amount stepper with the line total under it; tap anywhere
+  else toggles got/not got IN PLACE (orange `--tile-todo-*` / blue `--tile-got-*` in
+  globals.css, plus a check badge and "got it" text). "classic" = the earlier rows. Tap the circle = in the
   cart; tap the item = edit sheet (components/ItemEditSheet.tsx); "Done shopping" =
   components/DoneShoppingSheet.tsx. Saved lists screen starts with Recent trips
   (components/RecentTrips.tsx).
@@ -458,7 +467,7 @@ Everything runs on free tiers. Watch:
 016_debug_stats, 017_drop_branches, 018_list_v2_trips, 019_lock_household_functions,
 020_home_chain_custom_products, 021_household_sharing_chat, 022_household_members_fix,
 023_quantity_unit, 024_recipes_meal_plan, 025_product_info, 026_person_profiles,
-027_people_body_targets, 028_ingredient_food_link, 029_security_leftovers, 030_reminders_push
+027_people_body_targets, 028_ingredient_food_link, 029_security_leftovers, 030_reminders_push, 031_custom_product_barcode
 (all recorded in public.schema_migrations)
 
 Security note (019): `generate_household_invite(p_user_id)` and
