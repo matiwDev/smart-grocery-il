@@ -338,6 +338,30 @@ price should be per kg. Helpers: `qtyStep`, `qtyMin`, `formatQty` in lib/list.ts
   dinner). lib/pushServer.ts uses `web-push`; 404/410 subscriptions are deleted.
   `POST /api/push/test` (Bearer) sends a test to your own devices.
 
+### Bought before: recurring products (migrations 032–033, Dec 2026)
+- Section under the list on Home (components/RecurringList.tsx, lib/recurring.ts): every
+  product the household ever bought OR put on any list (rule set 10 Dec), sorted by trips
+  bought in, then times listed, then most recent.
+- 033: trigger `basket_items_remember` (AFTER INSERT, `remember_list_item()`, SECURITY
+  DEFINER, not callable) upserts recurring_items with status `listed`, `times_listed` +1,
+  `last_listed_at`; an existing pinned/hidden row keeps its status (hidden stays hidden).
+  Backfilled from every basket_items row (current + saved lists). Restore = status back to
+  `listed` (not a delete, so the counts survive). Derived, not
+  stored: `rpc get_purchase_history(p_household)` (SECURITY INVOKER; membership checked)
+  groups trip_items by item key `p:<product>` | `c:<custom product>` | `n:<lower name>` and
+  returns times_bought, last_bought, last_quantity/unit.
+- `recurring_items` (household_id, item_key unique, status pinned|hidden, product_id /
+  custom_product_id, name, category) = the household's edits only. pinned = added by hand
+  (shown with 0 trips); hidden = removed by hand and STAYS hidden when bought again until
+  "Restore" (deletes the row). RLS: household members. Realtime on.
+- Modes: tap = add one (amount bought last time, kg kept); Select = tick several → "Add N
+  to list" / Select all; Edit = ✕ to remove, search box (user's chain catalog + My products,
+  or "Add … as your own item") to pin, "Removed products" to restore. Items already on the
+  list are left out except in Edit. Old free-text purchases (`n:` keys) become My products
+  when added. Open/closed in localStorage `sg_open_recurring`; > 24 items → "Show all",
+  > 8 → filter box. page.tsx: `ensureCustomProduct()` (shared with handleAddFreeText),
+  `handleAddRecurring()` (one batch insert + reloadList), reload on trips/edits (Realtime).
+
 ### Categories (migration 018)
 `categorize_product(name)` (SQL, Hebrew keyword rules, first match wins) sets
 `products.category` via trigger on insert/rename; also callable as an RPC (free-text items).
@@ -467,7 +491,7 @@ Everything runs on free tiers. Watch:
 016_debug_stats, 017_drop_branches, 018_list_v2_trips, 019_lock_household_functions,
 020_home_chain_custom_products, 021_household_sharing_chat, 022_household_members_fix,
 023_quantity_unit, 024_recipes_meal_plan, 025_product_info, 026_person_profiles,
-027_people_body_targets, 028_ingredient_food_link, 029_security_leftovers, 030_reminders_push, 031_custom_product_barcode
+027_people_body_targets, 028_ingredient_food_link, 029_security_leftovers, 030_reminders_push, 031_custom_product_barcode, 032_recurring_items, 033_recurring_from_lists
 (all recorded in public.schema_migrations)
 
 Security note (019): `generate_household_invite(p_user_id)` and

@@ -18,6 +18,8 @@ import { authFetch } from '@/utils/authFetch';
 import { DebugPanel } from '@/components/DebugPanel';
 import { isDebugAllowed } from '@/lib/debug';
 import { ShoppingList } from '@/components/ShoppingList';
+import { RecurringList } from '@/components/RecurringList';
+import { RecurringItem, RecurringEdit, RecurringCandidate, loadRecurring, basketKeys, pinRecurring, hideRecurring, unhideRecurring } from '@/lib/recurring';
 import { useProductInfo } from '@/hooks/useProductInfo';
 import { ItemEditSheet, ItemEditValues } from '@/components/ItemEditSheet';
 import { DoneShoppingSheet } from '@/components/DoneShoppingSheet';
@@ -740,6 +742,9 @@ export default function SmartGroceryDashboard() {
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [isDoneSheetOpen, setIsDoneSheetOpen] = useState(false);
   const [tripsRefreshKey, setTripsRefreshKey] = useState(0);
+  // "Bought before" under the list (migration 032).
+  const [recurring, setRecurring] = useState<{ items: RecurringItem[]; hidden: RecurringEdit[] }>({ items: [], hidden: [] });
+  const [isRecurringLoading, setIsRecurringLoading] = useState(true);
 
   // The one chain the user shops at (profiles.preferred_chain_id). Search shows
   // only its products; the list and trip estimates use its prices.
@@ -1091,12 +1096,9 @@ export default function SmartGroceryDashboard() {
   // Free text ("עגבניות שרי") becomes one of the household's own products —
   // created once, then found in search whatever chain is chosen. Its aisle is
   // guessed with the catalog's rules (categorize_product, migration 018).
-  const handleAddFreeText = async (rawName: string) => {
-    const name = rawName.trim();
-    if (!name || !supabase || !household) return;
-    setSearchQuery('');
-    setShowPredictions(false);
-
+  // Finds (case-insensitive) or creates the household's own product with this name.
+  const ensureCustomProduct = useCallback(async (name: string): Promise<CustomProduct | null> => {
+    if (!supabase || !household) return null;
     const { data: found } = await supabase.from('custom_products')
       .select('id, name, category, price, image_url')
       .eq('household_id', household.id).ilike('name', name.replace(/[%_]/g, '')).limit(1).maybeSingle();
@@ -1106,14 +1108,142 @@ export default function SmartGroceryDashboard() {
       const { data: created, error } = await supabase.from('custom_products')
         .insert({ household_id: household.id, name, category: typeof guessed === 'string' ? guessed : 'other' })
         .select('id, name, category, price, image_url').single();
-      if (error || !created) {
-        showToast(lang === 'he' ? 'לא הצלחנו לשמור את המוצר' : 'Could not save the product');
-        return;
-      }
+      if (error || !created) return null;
       cp = created as CustomProduct;
     }
-    await handleAddCustomProduct({ ...cp, price: cp.price != null ? Number(cp.price) : null });
+    return { ...cp, price: cp.price != null ? Number(cp.price) : null };
+  }, [household]);
+
+  const handleAddFreeText = async (rawName: string) => {
+    const name = rawName.trim();
+    if (!name || !supabase || !household) return;
+    setSearchQuery('');
+    setShowPredictions(false);
+    const cp = await ensureCustomProduct(name);
+    if (!cp) {
+      showToast(lang === 'he' ? 'לא הצלחנו לשמור את המוצר' : 'Could not save the product');
+      return;
+    }
+    await handleAddCustomProduct(cp);
   };
+
+  // ── "Bought before" (recurring products, migration 032) ─────────────────────
+  const reloadRecurring = useCallback(async () => {
+    if (!supabase || !household?.id) return;
+    try {
+      setRecurring(await loadRecurring(supabase, household.id));
+    } catch (e) {
+      console.error('recurring list', e);
+    } finally {
+      setIsRecurringLoading(false);
+    }
+  }, [household?.id]);
+
+  useEffect(() => { reloadRecurring(); }, [reloadRecurring, tripsRefreshKey]);
+
+  useEffect(() => {
+    if (!supabase || !household?.id) return;
+    let t: ReturnType<typeof setTimeout> | null = null;
+    const channel = supabase
+      .channel(`recurring:${household.id}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'recurring_items', filter: `household_id=eq.${household.id}` }, () => {
+        if (t) clearTimeout(t);
+        t = setTimeout(reloadRecurring, 350);
+      })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'shopping_trips', filter: `household_id=eq.${household.id}` }, () => {
+        if (t) clearTimeout(t);
+        t = setTimeout(reloadRecurring, 1500); // let the trip's items land first
+      })
+      .subscribe();
+    return () => { if (t) clearTimeout(t); supabase.removeChannel(channel); };
+  }, [household?.id, reloadRecurring]);
+
+  // Puts recurring items on the current list with the amount bought last time.
+  // Anything already on the list is skipped (the section doesn't offer those).
+  const handleAddRecurring = useCallback(async (items: RecurringItem[]) => {
+    if (!supabase || !activeBasketId) {
+      showToast(lang === 'he' ? 'הרשימה עדיין נטענת, נסו שוב' : 'The list is still loading, try again');
+      return;
+    }
+    const onList = basketKeys(basket);
+    const rows: Record<string, unknown>[] = [];
+    for (const it of items) {
+      if (onList.has(it.key)) continue;
+      const productId = it.productId;
+      let customId = it.customProductId;
+      let name = it.name;
+      let category = it.category;
+      if (!productId && !customId) {
+        // Old free-text purchase: becomes a household product (found in search from now on).
+        const cp = await ensureCustomProduct(it.name);
+        if (!cp) continue;
+        customId = cp.id; name = cp.name; category = cp.category;
+      }
+      const unit = it.lastUnit === 'kg' ? 'kg' : 'unit';
+      rows.push({
+        basket_id: activeBasketId,
+        product_id: productId,
+        custom_product_id: customId,
+        product_name: name,
+        quantity_value: Math.max(qtyMin(unit), it.lastQuantity || 1),
+        quantity_unit: unit,
+        ...(productId ? {} : { category }),
+      });
+    }
+    if (rows.length === 0) return;
+    const { error } = await supabase.from('basket_items').insert(rows);
+    if (error) {
+      showToast(lang === 'he' ? 'לא הצלחנו להוסיף לרשימה' : 'Could not add to the list');
+      return;
+    }
+    await reloadList(activeBasketId);
+    if (rows.length > 1) showToast(lang === 'he' ? `נוספו ${rows.length} מוצרים לרשימה` : `Added ${rows.length} items to the list`);
+  }, [activeBasketId, basket, ensureCustomProduct, lang, reloadList, showToast]);
+
+  const recurringFail = useCallback(() => showToast(lang === 'he' ? 'לא הצלחנו לשמור את השינוי' : 'Could not save the change'), [lang, showToast]);
+
+  const handleHideRecurring = useCallback(async (it: RecurringItem) => {
+    if (!supabase || !household?.id) return;
+    setRecurring((r) => ({ items: r.items.filter((x) => x.key !== it.key), hidden: [...r.hidden, { key: it.key, status: 'hidden', timesListed: it.timesListed, lastListed: null, productId: it.productId, customProductId: it.customProductId, name: it.name, category: it.category }] }));
+    try { await hideRecurring(supabase, household.id, it); } catch { recurringFail(); }
+    await reloadRecurring();
+  }, [household?.id, recurringFail, reloadRecurring]);
+
+  const handleUnhideRecurring = useCallback(async (key: string) => {
+    if (!supabase || !household?.id) return;
+    try { await unhideRecurring(supabase, household.id, key); } catch { recurringFail(); }
+    await reloadRecurring();
+  }, [household?.id, recurringFail, reloadRecurring]);
+
+  const handlePinRecurring = useCallback(async (c: RecurringCandidate) => {
+    if (!supabase || !household?.id) return;
+    try { await pinRecurring(supabase, household.id, c); } catch { recurringFail(); }
+    await reloadRecurring();
+  }, [household?.id, recurringFail, reloadRecurring]);
+
+  const handlePinNewRecurring = useCallback(async (name: string) => {
+    const cp = await ensureCustomProduct(name);
+    if (!cp) { recurringFail(); return; }
+    await handlePinRecurring({ productId: null, customProductId: cp.id, name: cp.name, category: cp.category });
+  }, [ensureCustomProduct, handlePinRecurring, recurringFail]);
+
+  // Same sources as the main search: the user's chain's catalog + My products.
+  const searchRecurringCandidates = useCallback(async (q: string): Promise<RecurringCandidate[]> => {
+    const chainParam = homeChainId ? `&chain=${encodeURIComponent(homeChainId)}` : '';
+    const [res, custom] = await Promise.all([
+      fetch(`/api/products/search?q=${encodeURIComponent(q)}&limit=8${chainParam}`).then((r) => r.json()).catch(() => ({ products: [] })),
+      supabase && household
+        ? supabase.from('custom_products').select('id, name, category').eq('household_id', household.id).ilike('name', `%${q.replace(/[%_]/g, '')}%`).limit(5)
+        : Promise.resolve({ data: [] as { id: string; name: string; category: string | null }[] }),
+    ]);
+    const mine = ((custom.data ?? []) as { id: string; name: string; category: string | null }[])
+      .map((c) => ({ productId: null, customProductId: c.id, name: c.name, category: c.category }));
+    const catalog = ((res.products ?? []) as ProductResult[])
+      .map((p) => ({ productId: p.id, customProductId: null, name: overrides[p.id]?.name || p.name_he, category: p.category }));
+    return [...mine, ...catalog];
+  }, [homeChainId, household, overrides]);
+
+  const listKeys = React.useMemo(() => basketKeys(basket), [basket]);
 
   const updateQuantity = async (id: string, delta: number) => {
     const item = basket.find((i) => i.id === id);
@@ -1932,6 +2062,24 @@ export default function SmartGroceryDashboard() {
                   />
                 )}
               </div>
+
+              {/* Bought before: recurring products for filling the list fast */}
+              {currentUser && household && (
+                <RecurringList
+                  items={recurring.items}
+                  hidden={recurring.hidden}
+                  onListKeys={listKeys}
+                  overrides={overrides}
+                  loading={isRecurringLoading}
+                  lang={lang}
+                  onAdd={handleAddRecurring}
+                  onHide={handleHideRecurring}
+                  onUnhide={handleUnhideRecurring}
+                  onPin={handlePinRecurring}
+                  onPinNew={handlePinNewRecurring}
+                  onSearch={searchRecurringCandidates}
+                />
+              )}
 
             </div>
           </motion.div>
