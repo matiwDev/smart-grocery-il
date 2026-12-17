@@ -10,6 +10,8 @@ import { runIngestion } from './ingest-prices';
 
 requireEnv();
 
+const OPTIONAL_CHAINS = new Set(['victory', 'mahsanei_hashuk']);
+
 async function main() {
   const results = await runIngestion();
 
@@ -21,8 +23,17 @@ async function main() {
     );
   }
 
-  const anyFailed = results.some((r) => r.errorText);
-  process.exit(anyFailed ? 1 : 0);
+  // Victory and Mahsanei Hashuk (laibcatalog.co.il) often can't be reached from
+  // GitHub's servers abroad: report them as warnings, not a failed run, so the
+  // other chains keep updating nightly without a red run. Any other chain
+  // failing still fails the run.
+  const failed = results.filter((r) => r.errorText);
+  for (const r of failed) {
+    const level = OPTIONAL_CHAINS.has(r.chainId) ? 'warning' : 'error';
+    if (process.env.GITHUB_ACTIONS) console.log(`::${level}::${r.chainId}: ${r.errorText}`);
+  }
+  const hardFailed = failed.filter((r) => !OPTIONAL_CHAINS.has(r.chainId));
+  process.exit(hardFailed.length > 0 ? 1 : 0);
 }
 
 main();
