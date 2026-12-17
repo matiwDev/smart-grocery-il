@@ -11,6 +11,11 @@ on:
     - cron: '0 3 * * *'
   workflow_dispatch: {}
 
+# actions: write lets the last step re-enable this workflow (keep-alive).
+permissions:
+  contents: read
+  actions: write
+
 jobs:
   ingest:
     runs-on: ubuntu-latest
@@ -74,3 +79,12 @@ jobs:
               console.log(`Chains ingested: ${chainsIngested}, Total products: ${totalProducts}, New prices: ${newPrices}`);
             })();
           '
+
+      # GitHub switches off scheduled workflows in a public repo after 60 days
+      # without commits (it did on 11 Oct 2026; prices froze until 17 Dec).
+      # Re-enabling it on every run resets that timer.
+      - name: Keep the schedule alive
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/ingest-prices.yml/enable"
