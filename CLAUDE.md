@@ -416,12 +416,13 @@ Vercel's 300s limit. Parsers: `scripts/parsers/`.
 - Bottom nav: List, Meals, Recipes, Insights (phase 8). Scan is
   the barcode button inside the search bar (and in the drawer); Saved lists is in the drawer.
 - Home: product search ("from ₪X · cheapest chain", plus "Add “…” as your own item") →
-  shopping list grouped by aisle (components/ShoppingList.tsx). Two layouts (toggle at the top, localStorage
-  `sg_list_view`): "tiles" (default, Dec 2026) = photo (or the aisle's icon on its tint) →
-  tap opens the item sheet; name; amount stepper with the line total under it; tap anywhere
-  else toggles got/not got IN PLACE (orange `--tile-todo-*` / blue `--tile-got-*` in
-  globals.css, plus a check badge and "got it" text). "classic" = the earlier rows. Tap the circle = in the
-  cart; tap the item = edit sheet (components/ItemEditSheet.tsx); "Done shopping" =
+  shopping list grouped by aisle (components/ShoppingList.tsx), as tiles only (the classic row
+  layout was removed 17 Dec 2026): photo (or the aisle's icon on its tint) → tap opens the
+  item sheet; name; amount stepper with the line total under it; tap anywhere else toggles
+  got/not got (orange `--tile-todo-*` / blue `--tile-got-*` in globals.css, check badge, "got
+  it" text). Toggle at the top (localStorage `sg_list_got`): got items stay in place
+  (default) or move to a foldable "Got it" section at the bottom (`sg_list_got_open`). Tap
+  the item photo = edit sheet (components/ItemEditSheet.tsx); "Done shopping" =
   components/DoneShoppingSheet.tsx. Saved lists screen starts with Recent trips
   (components/RecentTrips.tsx).
 - Header: app icon + Globe/language, Sun/Moon/theme, Bell, User/avatar (opens the drawer:
